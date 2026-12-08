@@ -54,11 +54,26 @@ def test_notebook_definition_rejects_contract_violation(tmp_path):
         notebook_definition(path, STATE)
 
 
+def test_pipeline_activity_names_use_only_characters_fabric_accepts():
+    # A "?" in an activity name makes Fabric reject the whole run at start with BadRequest, before any activity runs.
+    import re
+
+    def walk(activities):
+        for activity in activities:
+            yield activity
+            props = activity.get("typeProperties", {})
+            yield from walk(props.get("ifTrueActivities", []) + props.get("ifFalseActivities", []))
+
+    content = json.loads(_decode(pipeline_definition(STATE)["parts"][0]))["properties"]
+    bad = [a["name"] for a in walk(content["activities"]) if not re.fullmatch(r"[A-Za-z0-9_ \-]+", a["name"])]
+    assert bad == [], f"activity names with characters Fabric rejects: {bad}"
+
+
 def test_pipeline_definition_has_drift_branch_and_defaults():
     definition = pipeline_definition(STATE)
     content = json.loads(_decode(definition["parts"][0]))["properties"]
     names = [a["name"] for a in content["activities"]]
-    assert names == ["Score loan book", "Drift failed?", "Post failure alert"]
+    assert names == ["Score loan book", "Drift failed", "Post failure alert"]
     score, drift, failure = content["activities"]
     assert score["typeProperties"]["notebookId"] == "nb5-id" and score["typeProperties"]["workspaceId"] == "ws-1"
     assert "drift_status" in drift["typeProperties"]["expression"]["value"]

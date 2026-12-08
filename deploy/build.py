@@ -91,7 +91,7 @@ def pipeline_definition(st: dict) -> dict:
         "simulate_drift": ("@pipeline().parameters.simulate_drift", "bool"),
     })
     drift = {
-        "name": "Drift failed?", "type": "IfCondition",
+        "name": "Drift failed", "type": "IfCondition",
         "dependsOn": [{"activity": "Score loan book", "dependencyConditions": ["Succeeded"]}],
         "typeProperties": {
             "expression": {"value": "@equals(json(activity('Score loan book').output.result.exitValue).drift_status, 'fail')", "type": "Expression"},
