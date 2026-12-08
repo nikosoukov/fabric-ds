@@ -21,3 +21,8 @@ data_gen = "data_gen"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = [".", "src"]
+filterwarnings = [
+  "ignore::DeprecationWarning:matplotlib",
+  "ignore::DeprecationWarning:sklearn",
+  "ignore::DeprecationWarning:pandas",
+]
