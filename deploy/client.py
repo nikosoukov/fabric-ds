@@ -17,6 +17,17 @@ import requests
 API = "https://api.fabric.microsoft.com/v1"
 ONELAKE = "https://onelake.dfs.fabric.microsoft.com"
 _TOKENS: dict[str, tuple[str, float]] = {}
+_EXPIRY_MARGIN = 300  # refresh this many seconds before the token itself expires
+
+
+def _expiry(tok: str) -> float:
+    """The token's own `exp` claim. `az` can hand back a token that has been alive for most of its hour, so the
+    fetch time says nothing about when it dies. An unreadable token is trusted for 10 minutes only."""
+    try:
+        payload = tok.split(".")[1]
+        return float(json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))["exp"])
+    except (IndexError, ValueError, KeyError, TypeError):
+        return time.time() + 600
 
 
 def token(resource: str = "https://api.fabric.microsoft.com") -> str:
@@ -27,7 +38,7 @@ def token(resource: str = "https://api.fabric.microsoft.com") -> str:
         ["az", "account", "get-access-token", "--resource", resource, "--query", "accessToken", "-o", "tsv"],
         capture_output=True, text=True, check=True, shell=True,
     ).stdout.strip()
-    _TOKENS[resource] = (tok, time.time() + 2400)
+    _TOKENS[resource] = (tok, _expiry(tok) - _EXPIRY_MARGIN)
     return tok
 
 
@@ -230,13 +241,23 @@ class Fabric:
         return r.headers["Location"]
 
     def wait_job(self, loc: str, poll: int = 15, timeout: int = 3600) -> dict:
-        waited = 0
+        waited = bad = 0
         while waited < timeout:
             self._sleep(poll)
             waited += poll
-            j = self._send("GET", loc, headers=self._headers(), timeout=120).json()
-            if j.get("status") in ("Completed", "Failed", "Cancelled", "Deduped"):
-                return j
+            r = self._send("GET", loc, headers=self._headers(), timeout=120)
+            if r.status_code == 200:
+                bad = 0
+                j = r.json()
+                if j.get("status") in ("Completed", "Failed", "Cancelled", "Deduped"):
+                    return j
+                continue
+            # A poll that is not a status must never be read as "still running": it would spin until the timeout.
+            bad += 1
+            if r.status_code == 401:
+                _TOKENS.clear()  # fetch a fresh token on the next poll
+            if bad >= 5 or r.status_code not in (401, 429) and r.status_code < 500:
+                raise FabricError(f"job poll {loc} -> {r.status_code}: {r.text[:300]}", status=r.status_code)
         raise FabricError(f"job timeout after {timeout}s: {loc}")
 
     def run_job(self, ws: str, item_id: str, job_type: str, execution_data: dict | None = None, poll: int = 15, timeout: int = 3600) -> dict:

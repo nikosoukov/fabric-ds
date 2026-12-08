@@ -141,3 +141,78 @@ def test_wait_job_survives_a_network_error():
 
     fc, session, _ = make([requests.ConnectionError("blip"), FakeResponse(200, {"status": "Completed"})])
     assert fc.wait_job("https://x/job", poll=1)["status"] == "Completed"
+
+
+def _jwt(exp: float) -> str:
+    import base64
+
+    payload = base64.urlsafe_b64encode(json.dumps({"exp": int(exp)}).encode()).decode().rstrip("=")
+    return f"h.{payload}.s"
+
+
+def _fake_az(monkeypatch, tokens):
+    """Make `az account get-access-token` hand out the given tokens in turn."""
+    import subprocess
+    from types import SimpleNamespace
+
+    from deploy import client
+
+    client._TOKENS.clear()
+    issued = []
+
+    def run(*_a, **_kw):
+        issued.append(tokens[len(issued)])
+        return SimpleNamespace(stdout=issued[-1] + "\n")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    return issued
+
+
+def test_token_is_refreshed_when_the_token_itself_is_about_to_expire(monkeypatch):
+    import time
+
+    from deploy import client
+
+    near = _jwt(time.time() + 120)
+    issued = _fake_az(monkeypatch, [near, near])
+    client.token()
+    client.token()
+    assert len(issued) == 2, "a token that expires within minutes must not be reused"
+
+
+def test_token_is_reused_while_it_is_valid(monkeypatch):
+    import time
+
+    from deploy import client
+
+    issued = _fake_az(monkeypatch, [_jwt(time.time() + 3000), _jwt(time.time() + 3000)])
+    client.token()
+    client.token()
+    assert len(issued) == 1
+
+
+class HeaderSession(FakeSession):
+    def request(self, method, url, headers=None, data=None, timeout=None):
+        self.calls.append((method, url, (headers or {}).get("Authorization")))
+        outcome = self.responses.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+
+def test_wait_job_gets_a_fresh_token_after_token_expired_and_continues(monkeypatch):
+    import time
+
+    first, second = _jwt(time.time() + 3000), _jwt(time.time() + 3100)
+    _fake_az(monkeypatch, [first, second])
+    session = HeaderSession([FakeResponse(401, {"errorCode": "TokenExpired"}), FakeResponse(200, {"status": "Completed"})])
+    fc = Fabric(log=lambda _m: None, session=session, sleep=lambda _s: None)
+    assert fc.wait_job("https://x/job", poll=1)["status"] == "Completed"
+    assert [c[2] for c in session.calls] == [f"Bearer {first}", f"Bearer {second}"]
+
+
+def test_wait_job_raises_instead_of_spinning_on_a_persistent_http_error():
+    fc, session, _ = make([FakeResponse(403, {"errorCode": "Forbidden"})] * 10)
+    with pytest.raises(FabricError, match="403"):
+        fc.wait_job("https://x/job", poll=1, timeout=3600)
+    assert len(session.calls) <= 5
