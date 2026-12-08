@@ -1,0 +1,6 @@
+{
+  "workspace": "OSFI-DS-Demo",
+  "capacity": "fabric64nsocdn",
+  "runtime": "1.3",
+  "spark_node": "medium"
+}
