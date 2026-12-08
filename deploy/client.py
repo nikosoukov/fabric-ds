@@ -64,11 +64,22 @@ class Fabric:
         info = json.loads(out)
         return {"user": info["user"]["name"], "tenant": info["tenantId"]}
 
+    def _send(self, method: str, url: str, **kw):
+        """One HTTP call that survives brief network failures (DNS or connection drops), which would otherwise kill a long deploy."""
+        for attempt in range(6):
+            try:
+                return self.s.request(method, url, **kw)
+            except (requests.ConnectionError, requests.Timeout) as exc:
+                if attempt == 5:
+                    raise
+                self.log(f"network error ({type(exc).__name__}); retrying {method} in {min(5 * (attempt + 1), 30)} s")
+                self._sleep(min(5 * (attempt + 1), 30))
+
     def request(self, method: str, path: str, body: Any = None, ok: Iterable[int] = (200, 201, 202, 204), wait_lro: bool = True):
         url = path if path.startswith("http") else f"{API}{path}"
         r = None
         for attempt in range(6):
-            r = self.s.request(method, url, headers=self._headers(), data=json.dumps(body) if body is not None else None, timeout=300)
+            r = self._send(method, url, headers=self._headers(), data=json.dumps(body) if body is not None else None, timeout=300)
             if r.status_code == 429 or r.status_code >= 500:
                 self._sleep(min(int(r.headers.get("Retry-After", 5 * (attempt + 1))), 60))
                 continue
@@ -84,7 +95,7 @@ class Fabric:
         delay = int(r.headers.get("Retry-After", 3))
         for _ in range(900):
             self._sleep(max(delay, 2))
-            p = self.s.get(loc, headers=self._headers(), timeout=300)
+            p = self._send("GET", loc, headers=self._headers(), timeout=300)
             if p.status_code == 202:
                 continue
             if p.status_code >= 400:
@@ -99,7 +110,7 @@ class Fabric:
             if st == "Failed":
                 raise FabricError(f"LRO failed: {p.text[:1500]}")
             if st == "Succeeded":
-                res = self.s.get(loc.rstrip("/") + "/result", headers=self._headers(), timeout=300)
+                res = self._send("GET", loc.rstrip("/") + "/result", headers=self._headers(), timeout=300)
                 return res if res.status_code == 200 else p
             return p
         raise FabricError("LRO timeout")
@@ -197,6 +208,18 @@ class Fabric:
     def delete_item(self, ws: str, item_id: str):
         self.request("DELETE", f"/workspaces/{ws}/items/{item_id}")
 
+    def recoverable_items(self, ws: str) -> list[dict]:
+        """Soft-deleted items still in their retention period."""
+        return self.list(f"/workspaces/{ws}/recoverableItems")
+
+    def purge_item(self, ws: str, item_id: str) -> None:
+        """Permanently delete a soft-deleted item (workspace admin). A 404 means there is nothing left to purge."""
+        try:
+            self.request("DELETE", f"/workspaces/{ws}/recoverableItems/{item_id}")
+        except FabricError as exc:
+            if exc.status != 404:
+                raise
+
     # ------------------------------------------------------------------ jobs
     def job_instances(self, ws: str, item_id: str) -> list[dict]:
         return self.get(f"/workspaces/{ws}/items/{item_id}/jobs/instances").get("value", [])
@@ -211,7 +234,7 @@ class Fabric:
         while waited < timeout:
             self._sleep(poll)
             waited += poll
-            j = self.s.get(loc, headers=self._headers(), timeout=120).json()
+            j = self._send("GET", loc, headers=self._headers(), timeout=120).json()
             if j.get("status") in ("Completed", "Failed", "Cancelled", "Deduped"):
                 return j
         raise FabricError(f"job timeout after {timeout}s: {loc}")
@@ -228,7 +251,13 @@ class Fabric:
         h.update(headers or {})
         r = None
         for attempt in range(4):
-            r = requests.request(method, url, headers=h, data=data, timeout=600)
+            try:
+                r = requests.request(method, url, headers=h, data=data, timeout=600)
+            except (requests.ConnectionError, requests.Timeout):
+                if attempt == 3:
+                    raise
+                self._sleep(3 * (attempt + 1))
+                continue
             if r.status_code in (429, 500, 503):
                 self._sleep(3 * (attempt + 1))
                 continue

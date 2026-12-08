@@ -1,20 +1,23 @@
 # %%
 import time
 
+import lightgbm as lgb
 import matplotlib.pyplot as plt
 import mlflow
+import numpy as np
 import pandas as pd
 from flaml import AutoML
 from mlflow import MlflowClient
 from mlflow.models import get_model_info, infer_signature
 from pyspark.ml import Pipeline
-from pyspark.ml.feature import Imputer, OneHotEncoder, StringIndexer, VectorAssembler
+from pyspark.ml.feature import VectorAssembler
 from pyspark.ml.functions import vector_to_array
 from pyspark.sql import SparkSession, functions as F
 from synapse.ml.lightgbm import LightGBMClassifier
 from synapse.ml.train import ComputeModelStatistics
 
 from ds_helpers.drift import psi_edges
+from ds_helpers.features import CODE_COLUMNS, MODEL_INPUT_COLS, NUMERIC_FEATURES
 from ds_helpers.metrics import auc_by_group, evaluate_binary
 from ds_helpers.model_card import build_model_card, render_model_card_md
 from ds_helpers.promotion import promotion_decision
@@ -71,14 +74,8 @@ force_register = False
 
 # %%
 t0 = time.time()
-NUMERIC_COLS = [
-    "annual_income", "balance", "credit_limit", "utilization", "interest_rate",
-    "credit_score", "dti", "ltv", "delinquencies_12m", "months_on_book",
-    "income_to_balance", "high_utilization", "high_ltv",
-]
-IMPUTE_COLS = ["annual_income", "ltv", "utilization", "credit_limit"]
 CATEGORICAL_COLS = ["province", "product_type", "employment_type", "rate_type"]
-FEATURE_COLS = NUMERIC_COLS + CATEGORICAL_COLS
+AUTOML_COLS = NUMERIC_FEATURES + CATEGORICAL_COLS  # AutoML handles the text categories itself
 
 features_version = int(spark.sql(f"DESCRIBE HISTORY {features_table}").agg(F.max("version")).first()[0])
 labeled = spark.table(features_table).withColumn("label", F.col("default_12m").cast("double"))
@@ -104,7 +101,7 @@ if run_automl:
     for column in CATEGORICAL_COLS:
         sample_pdf[column] = sample_pdf[column].fillna("none").astype("category")
     in_train = (pd.to_datetime(sample_pdf["origination_date"]) < pd.Timestamp(train_cutoff)).to_numpy()
-    X, y = sample_pdf[FEATURE_COLS], sample_pdf["default_12m"]
+    X, y = sample_pdf[AUTOML_COLS], sample_pdf["default_12m"]
     X_train, y_train, X_test, y_test = X[in_train], y[in_train], X[~in_train], y[~in_train]
     print(f"AutoML sample: {len(X_train):,} train rows, {len(X_test):,} out-of-time test rows")
 
@@ -137,31 +134,21 @@ else:
 # %% [markdown]
 # ### Step 3 · Distributed LightGBM with SynapseML on all the data
 # **SynapseML** is an open-source library built into Fabric Spark. `LightGBMClassifier` trains a gradient-boosted tree model **distributed over the
-# cluster**, on all 400,000 training loans, and it fits inside the same kind of Spark ML pipeline as Demo 1. Trees can learn **interactions** that a logistic
-# regression cannot, such as "high debt-to-income is only dangerous when the credit score is also low". We do **not** set `isUnbalance`: re-weighting the
-# rare class would distort the probabilities, and this model's output is a PD. **How to read the output:** the table from `ComputeModelStatistics` shows
-# classification statistics, and a reminder that **accuracy flatters a model on rare events**; the next step judges it with the right metrics.
+# cluster**, on all 400,000 training loans. Its input is the **17 model inputs** prepared in Demo 2: 13 numeric features and 4 **fixed integer codes** for the
+# categorical columns, which LightGBM treats as categories (`categoricalSlotNames`). Because the table already holds exactly what the model needs, **there is
+# no preprocessing to repeat at scoring time**. Trees can learn **interactions** that a logistic regression cannot, such as "high debt-to-income is only
+# dangerous when the credit score is also low". We do **not** set `isUnbalance`: re-weighting the rare class would distort the probabilities, and this model's
+# output is a PD. **How to read the output:** the table from `ComputeModelStatistics` shows classification statistics, and a reminder that **accuracy flatters
+# a model on rare events**; the next step judges it with the right metrics.
 
 # %%
 t1 = time.time()
-
-
-def build_feature_stages():
-    imputer = Imputer(inputCols=IMPUTE_COLS, outputCols=[f"{c}_imp" for c in IMPUTE_COLS], strategy="median")
-    indexers = [StringIndexer(inputCol=c, outputCol=f"{c}_idx", handleInvalid="keep") for c in CATEGORICAL_COLS]
-    encoder = OneHotEncoder(
-        inputCols=[f"{c}_idx" for c in CATEGORICAL_COLS], outputCols=[f"{c}_ohe" for c in CATEGORICAL_COLS], handleInvalid="keep"
-    )
-    numeric_inputs = [f"{c}_imp" if c in IMPUTE_COLS else c for c in NUMERIC_COLS]
-    assembler = VectorAssembler(inputCols=numeric_inputs + [f"{c}_ohe" for c in CATEGORICAL_COLS], outputCol="features")
-    return [imputer, *indexers, encoder, assembler]
-
-
+assembler = VectorAssembler(inputCols=MODEL_INPUT_COLS, outputCol="features", handleInvalid="keep")  # keep: LightGBM handles missing values itself
 lgbm = LightGBMClassifier(
     objective="binary", featuresCol="features", labelCol="label", numLeaves=31, learningRate=0.05,
-    numIterations=300, seed=SEED, dataTransferMode="bulk",
+    numIterations=300, seed=SEED, dataTransferMode="bulk", categoricalSlotNames=CODE_COLUMNS,
 )
-lgbm_model = Pipeline(stages=[*build_feature_stages(), lgbm]).fit(train_df)
+lgbm_model = Pipeline(stages=[assembler, lgbm]).fit(train_df)
 scored_test = lgbm_model.transform(test_df)
 stats = ComputeModelStatistics(evaluationMetric="classification", labelCol="label", scoredLabelsCol="prediction").transform(scored_test)
 display(stats)
@@ -194,36 +181,41 @@ print("AUC by province:", {key: round(value, 3) for key, value in lgbm_by_provin
 log_stage("evaluate_lightgbm", test_n, time.time() - t2, run_sink, notebook=NOTEBOOK)
 
 # %% [markdown]
-# ### Step 5 · Log the challenger run, with its feature importance
-# The run `lgbm_synapseml_full` is logged with the same five standard tags as every other run, plus a **feature importance** chart: which inputs the model
-# relied on. A reviewer asks "why does it score this loan as risky?" and this is the first place to look. **How to read the output:** the top features should
-# be the credit-risk drivers we planted in the data (credit score, debt-to-income, utilisation and the interaction-prone ones).
+# ### Step 5 · Package the model so PREDICT can score it, and log the run
+# Demo 5 applies this model with **`PREDICT`**, Fabric's scalable batch-scoring function. In our tests `PREDICT` scores the **LightGBM** model flavour
+# and returns real probabilities, so we take the **native LightGBM booster** out of the fitted SynapseML model (it is the same model, trained distributed)
+# and log it with `mlflow.lightgbm`. Before we trust it, we **prove the booster gives the same probabilities as the Spark model** on a sample of loans.
+# The run `lgbm_synapseml_full` carries the same five standard tags as every other run, a **feature importance** chart (which inputs the model leaned on:
+# a reviewer's first question), and a **signature** over the 17 inputs. **How to read the output:** `parity max abs diff` should be about zero, and the
+# top features should be the credit-risk drivers we planted in the data.
 
 # %%
 t3 = time.time()
-feature_attrs = lgbm_model.transform(test_df.limit(10)).schema["features"].metadata["ml_attr"]["attrs"]
-slot_names = {attr["idx"]: attr["name"] for group in feature_attrs.values() for attr in group}
-feature_names = [slot_names[i] for i in sorted(slot_names)]
-importances = [float(v) for v in lgbm_model.stages[-1].getFeatureImportances()]
-assert len(feature_names) == len(importances), (len(feature_names), len(importances))
+booster = lgb.Booster(model_str=lgbm_model.stages[-1].getNativeModel())
+sample_scored = lgbm_model.transform(test_df.limit(2000)).select(*MODEL_INPUT_COLS, vector_to_array(F.col("probability"))[1].alias("spark_pd")).toPandas()
+booster_pd = booster.predict(sample_scored[MODEL_INPUT_COLS])
+parity_max_abs_diff = float(np.max(np.abs(booster_pd - sample_scored["spark_pd"].to_numpy())))
+print(f"parity max abs diff between the booster and the Spark model on {len(sample_scored):,} loans: {parity_max_abs_diff:.2e}")
+assert parity_max_abs_diff < 1e-6, "the extracted booster does not reproduce the Spark model"
 
-input_example = test_df.select(*FEATURE_COLS).limit(5).toPandas()
-signature = infer_signature(input_example, pd.DataFrame({"pd_score": lgbm_scores["pd_score"].head(5).to_numpy()}))
+feature_names = list(MODEL_INPUT_COLS)
+importances = [float(v) for v in booster.feature_importance(importance_type="gain")]
+signature = infer_signature(sample_scored[MODEL_INPUT_COLS].head(5), booster_pd[:5])
 with mlflow.start_run(run_name="lgbm_synapseml_full") as run:
     lgbm_run_id = run.info.run_id
     mlflow.set_tags(standard_tags(OWNER, "demo 4: synapseml lightgbm, full data", features_version, feature_set="wrangled_v1"))
     mlflow.set_tag("training_table", f"{features_table}@v{features_version}")
     mlflow.log_params({
         "objective": "binary", "numLeaves": 31, "learningRate": 0.05, "numIterations": 300, "isUnbalance": False,
-        "train_cutoff": train_cutoff, "seed": SEED,
+        "categorical_inputs": ",".join(CODE_COLUMNS), "train_cutoff": train_cutoff, "seed": SEED,
     })
     mlflow.log_metrics({f"test_{key}": value for key, value in lgbm_metrics.items()})
-    mlflow.log_metric("fit_seconds", lgbm_seconds)
+    mlflow.log_metrics({"fit_seconds": lgbm_seconds, "booster_parity_max_abs_diff": parity_max_abs_diff})
     log_eval_plots(lgbm_scores["label"], lgbm_scores["pd_score"])
-    log_importance_plot(feature_names, importances, "LightGBM feature importance (split count)", "lgbm_feature_importance.png")
-    mlflow.spark.log_model(lgbm_model, artifact_path="model", signature=signature)
+    log_importance_plot(feature_names, importances, "LightGBM feature importance (gain)", "lgbm_feature_importance.png")
+    mlflow.lightgbm.log_model(booster, artifact_path="model", signature=signature)
 top = sorted(zip(feature_names, importances), key=lambda pair: -pair[1])[:6]
-print(f"logged run 'lgbm_synapseml_full' · run_id {lgbm_run_id}")
+print(f"logged run 'lgbm_synapseml_full' · run_id {lgbm_run_id} · flavour: lightgbm")
 print("top features:", [(name, round(value)) for name, value in top])
 log_stage("log_run_lgbm_synapseml_full", test_n, time.time() - t3, run_sink, run_id=lgbm_run_id, notebook=NOTEBOOK)
 
@@ -294,8 +286,8 @@ for key, value in tags.items():
 
 existing = {artifact.path for artifact in client.list_artifacts(version_info.run_id)}
 if {"pd_reference_edges.json", "model_card.md"} - existing:
-    source_model = lgbm_model if version_info.run_id == lgbm_run_id else mlflow.spark.load_model(f"runs:/{version_info.run_id}/model")
-    pd_train = source_model.transform(train_df).select(vector_to_array(F.col("probability"))[1].alias("pd_score")).toPandas()["pd_score"]
+    registered_booster = mlflow.lightgbm.load_model(f"runs:/{version_info.run_id}/model")
+    pd_train = registered_booster.predict(train_df.select(*MODEL_INPUT_COLS).toPandas())
     edges = psi_edges(pd_train, bins=10)
     card = build_model_card(
         model_name=MODEL_NAME, version=version, intended_use=tags["intended_use"],
@@ -344,10 +336,12 @@ assert final_run.data.metrics["test_calibration_gap"] <= 0.005, final_run.data.m
 assert final_v2.tags.get("validation_status") == "challenger"
 assert client.get_model_version(MODEL_NAME, "1").tags.get("validation_status") == "candidate", "v1 must stay a candidate"
 assert get_model_info(f"runs:/{final_v2.run_id}/model").signature is not None
+assert "lightgbm" in get_model_info(f"runs:/{final_v2.run_id}/model").flavors, "v2 must be a LightGBM-flavour model so PREDICT can score it"
+assert final_run.data.metrics["booster_parity_max_abs_diff"] < 1e-6
 assert decision["eligible"], decision["reasons"]
 experiment_names = {e.name for e in mlflow.search_experiments()} - {"Default"}
 assert experiment_names <= {"exp_ds_credit_risk"}, f"stray experiments: {experiment_names}"
-print(f"v2 AUC {final_run.data.metrics['test_auc']:.4f} > v1 AUC {v1_run.data.metrics['test_auc']:.4f} · calibrated · challenger · eligible for review · one experiment only")
+print(f"v2 AUC {final_run.data.metrics['test_auc']:.4f} > v1 AUC {v1_run.data.metrics['test_auc']:.4f} · calibrated · challenger · LightGBM flavour · same probabilities as the Spark model · eligible for review · one experiment only")
 
 # %% [markdown]
 # ## Going deeper (not run live)
@@ -364,7 +358,7 @@ display(vintage_table)
 fig, ax = plt.subplots(figsize=(6, 4))
 ordered = sorted(zip(feature_names, importances), key=lambda pair: pair[1])[-10:]
 ax.barh([name for name, _ in ordered], [value for _, value in ordered])
-ax.set_title("Top 10 features (LightGBM split count)")
+ax.set_title("Top 10 features (LightGBM gain)")
 plt.show()
 log_stage("vintage_stability", len(vintage_table), 0.0, run_sink, notebook=NOTEBOOK, live=False)
 

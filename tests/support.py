@@ -80,6 +80,24 @@ def fit_eval(kind: str, features) -> SimpleNamespace:
     )
 
 
+def fit_code_lgbm(features) -> SimpleNamespace:
+    """LightGBM on the registered model's inputs: numeric features plus fixed integer category codes."""
+    from lightgbm import LGBMClassifier
+
+    from ds_helpers.features import CATEGORIES, CODE_COLUMNS, NUMERIC_FEATURES, category_code
+
+    X, y, is_train, _ = features
+    coded = X[NUMERIC_FEATURES].copy()
+    for name, categories in CATEGORIES.items():
+        coded[f"{name}_code"] = X[name].map(lambda v, c=categories: category_code(v, c))
+    model = LGBMClassifier(n_estimators=300, learning_rate=0.05, num_leaves=31, random_state=SEED, verbose=-1)
+    model.fit(coded[is_train], y[is_train], categorical_feature=CODE_COLUMNS)
+    p_test = model.predict_proba(coded[~is_train])[:, 1]
+    return SimpleNamespace(
+        auc=float(roc_auc_score(y[~is_train], p_test)), gap=float(abs(p_test.mean() - y[~is_train].mean())),
+    )
+
+
 def psi(expected, actual, bins: int = 10) -> float:
     """Population stability index with quantile bins from the reference (independent of ds_helpers)."""
     exp_arr, act_arr = np.asarray(expected, float), np.asarray(actual, float)

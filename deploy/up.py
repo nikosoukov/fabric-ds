@@ -4,6 +4,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
+from deploy import ml_items
 from deploy.build import ENV_NAME, ROOT, env_definition, notebook_definition, pipeline_definition, source_fingerprint, wheel_path
 from deploy.client import Fabric, FabricError, token
 from deploy.config import Config
@@ -38,6 +39,10 @@ def write_delta(uri: str, frame, storage_options: dict | None = None) -> None:
     from deltalake import write_deltalake
 
     write_deltalake(uri, pa.Table.from_pandas(frame, preserve_index=False), mode="overwrite", storage_options=storage_options)
+
+
+def step_ml_items(fc: Fabric, cfg: Config, st: dict) -> None:
+    st["ml"] = ml_items.ensure(fc, st["ws"])
 
 
 def step_silver(fc: Fabric, cfg: Config, st: dict) -> None:
@@ -127,7 +132,7 @@ def step_pipeline(fc: Fabric, cfg: Config, st: dict) -> None:
 
 
 STEPS = {
-    "workspace": step_workspace, "folder": step_folder, "lakehouses": step_lakehouses, "silver": step_silver,
+    "workspace": step_workspace, "folder": step_folder, "lakehouses": step_lakehouses, "ml_items": step_ml_items, "silver": step_silver,
     "shortcut": step_shortcut, "env": step_env, "notebooks": step_notebooks, "pipeline": step_pipeline,
 }
 

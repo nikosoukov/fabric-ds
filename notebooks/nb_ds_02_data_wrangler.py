@@ -12,6 +12,7 @@ from pyspark.ml.functions import vector_to_array
 from pyspark.sql import SparkSession, functions as F
 
 from ds_helpers.cleaning import clean_loan_book
+from ds_helpers.features import CATEGORIES, MODEL_INPUT_COLS, NUMERIC_FEATURES, case_expression
 from ds_helpers.metrics import evaluate_binary
 from ds_helpers.runlog import log_stage, spark_sink
 from ds_helpers.tracking import log_eval_plots, standard_tags
@@ -121,9 +122,12 @@ print(f"sample after cleaning: {len(reference):,} rows (was {len(df_sample):,})"
 # ### Step 4 · Apply the same function to all 500,000 loans and save features as Delta
 # `pandas_api()` lets the **same pandas function run on the full Spark DataFrame**, distributed. Then we add three engineered features
 # a credit analyst would recognise: **`income_to_balance`** (can the borrower carry the debt?), **`high_utilization`** (a revolving line
-# more than 90 % used) and **`high_ltv`** (loan above 85 % of the property value). Features are saved as a **Delta table**, versioned and
-# reusable by every later notebook. **How to read the output:** the row count drops by the duplicates, and the new Delta version is
-# the data version later runs will log.
+# more than 90 % used) and **`high_ltv`** (loan above 85 % of the property value). We also give each categorical column a **fixed integer code**
+# (`province_code`, `product_type_code`, `employment_type_code`, `rate_type_code`): a **reference mapping**, like a SAS format, defined once in the
+# `ds_helpers` package. Tree models such as LightGBM (Demo 4) use these codes directly, which is what lets a registered model score the table later
+# **with no extra preparation**. Finally every model input is stored as a **double**, so the table matches the model's signature exactly.
+# Features are saved as a **Delta table**, versioned and reusable by every later notebook. **How to read the output:** the row count drops by
+# the duplicates, and the new Delta version is the data version later runs will log.
 
 # %%
 t1 = time.time()
@@ -134,6 +138,10 @@ features = (
     .withColumn("high_utilization", (F.coalesce(F.col("utilization"), F.lit(0.0)) > 0.9).cast("int"))
     .withColumn("high_ltv", (F.coalesce(F.col("ltv"), F.lit(0.0)) > 0.85).cast("int"))
 )
+for name, categories in CATEGORIES.items():
+    features = features.withColumn(f"{name}_code", F.expr(case_expression(name, categories)))
+for column in MODEL_INPUT_COLS:  # CASE literals are DECIMAL in Spark SQL: every model input is stored as a double, as the signature declares
+    features = features.withColumn(column, F.col(column).cast("double"))
 spark.sql(f"DROP TABLE IF EXISTS {features_table}")
 features.write.format("delta").mode("overwrite").saveAsTable(features_table)
 features_version = int(spark.sql(f"DESCRIBE HISTORY {features_table}").agg(F.max("version")).first()[0])
@@ -160,10 +168,7 @@ print(f"after cleaning · duplicate rows: {duplicates_after} · employment_type 
 
 # %%
 t2 = time.time()
-NUMERIC_COLS = [
-    "annual_income", "balance", "credit_limit", "utilization", "interest_rate",
-    "credit_score", "dti", "ltv", "delinquencies_12m", "months_on_book",
-]
+NUMERIC_COLS = NUMERIC_FEATURES  # the ten original numeric columns plus the three engineered ones
 ENGINEERED_COLS = ["income_to_balance", "high_utilization", "high_ltv"]
 IMPUTE_COLS = ["annual_income", "ltv", "utilization", "credit_limit"]
 CATEGORICAL_COLS = ["province", "product_type", "employment_type", "rate_type"]
@@ -191,7 +196,7 @@ train_rate = float(train_df.agg(F.avg("default_12m")).first()[0])
 test_rate = float(test_df.agg(F.avg("default_12m")).first()[0])
 
 lr = LogisticRegression(featuresCol="features", labelCol="default_12m", maxIter=50)
-model = build_pipeline(NUMERIC_COLS + ENGINEERED_COLS, lr).fit(train_df)
+model = build_pipeline(NUMERIC_COLS, lr).fit(train_df)
 test_pd = (
     model.transform(test_df)
     .select("default_12m", vector_to_array(F.col("probability"))[1].alias("pd_score"))
@@ -209,7 +214,7 @@ log_stage("fit_and_score_lr_wrangled", train_n, time.time() - t2, run_sink, note
 
 # %%
 t3 = time.time()
-input_cols = NUMERIC_COLS + ENGINEERED_COLS + CATEGORICAL_COLS
+input_cols = NUMERIC_COLS + CATEGORICAL_COLS
 input_example = test_df.select(*input_cols).limit(5).toPandas()
 signature = infer_signature(input_example, pd.DataFrame({"pd_score": test_pd["pd_score"].head(5).to_numpy()}))
 
@@ -255,12 +260,14 @@ print(f"AUC lift from cleaning and features: {metrics['auc'] - baseline_auc:+.4f
 assert duplicates_after == 0, duplicates_after
 assert employment_values == 4, employment_values
 assert missing_income_after == 0, missing_income_after
+column_types = dict(features_df.dtypes)
+assert all(column_types[c] == "double" for c in MODEL_INPUT_COLS), {c: column_types[c] for c in MODEL_INPUT_COLS if column_types[c] != "double"}
 assert metrics["auc"] > baseline_auc, f"lr_wrangled AUC {metrics['auc']:.4f} does not beat the baseline {baseline_auc:.4f}"
 assert metrics["calibration_gap"] <= 0.005, metrics["calibration_gap"]
 assert get_model_info(f"runs:/{run_id}/model").signature is not None
 required = ("owner", "purpose", "data_version", "git_commit", "feature_set")
 assert all(key in mlflow.get_run(run_id).data.tags for key in required)
-print("duplicates 0 · employment_type values 4 · missing income 0 · lr_wrangled beats lr_baseline_raw · calibrated · signature and tags present")
+print("duplicates 0 · employment_type values 4 · missing income 0 · all 17 model inputs are doubles · lr_wrangled beats lr_baseline_raw · calibrated · signature and tags present")
 
 # %% [markdown]
 # ## Going deeper (not run live)

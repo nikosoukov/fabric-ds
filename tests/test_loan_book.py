@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 
 from data_gen.loan_book import generate_loan_book, generate_silver_customers
-from tests.support import psi
+from tests.support import fit_code_lgbm, psi, wrangled_features
 
 COLUMNS = [
     "loan_id", "customer_id", "province", "product_type", "origination_date", "as_of_date", "months_on_book",
@@ -44,6 +44,12 @@ def test_scores_are_calibrated_out_of_time(fits):
     for name in ("lr_wrangled", "lgbm_wrangled"):
         gap = abs(fits[name].p_test.mean() - fits[name].y_test.mean())
         assert gap <= 0.005, (name, gap)
+
+
+def test_lightgbm_on_integer_codes_keeps_its_edge_and_calibration(book, fits):
+    coded = fit_code_lgbm(wrangled_features(book))
+    assert coded.auc >= fits["lr_wrangled"].auc + 0.02, coded.auc
+    assert coded.gap <= 0.005, coded.gap
 
 
 def test_latest_cohort_drift_in_band(fits):

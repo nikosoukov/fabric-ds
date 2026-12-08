@@ -23,7 +23,10 @@ class FakeSession:
 
     def request(self, method, url, headers=None, data=None, timeout=None):
         self.calls.append((method, url))
-        return self.responses.pop(0)
+        outcome = self.responses.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
 
     def get(self, url, headers=None, timeout=None):
         return self.request("GET", url)
@@ -88,3 +91,53 @@ def test_ensure_folder_creates_when_missing_and_reuses_when_present():
     fc, session, _ = make([FakeResponse(200, {"value": [{"id": "f1", "displayName": "_ops"}]})])
     assert fc.ensure_folder("ws", "_ops")["id"] == "f1"
     assert [m for m, _ in session.calls] == ["GET"]
+
+
+def test_purge_item_deletes_from_recoverable_items_and_tolerates_404():
+    fc, session, _ = make([FakeResponse(204)])
+    fc.purge_item("ws", "item-1")
+    assert session.calls == [("DELETE", "https://api.fabric.microsoft.com/v1/workspaces/ws/recoverableItems/item-1")]
+    fc, session, _ = make([FakeResponse(404)])  # item recovery off, or already purged: nothing left to do
+    fc.purge_item("ws", "item-1")
+
+
+def test_recoverable_items_lists_soft_deleted_items():
+    fc, session, _ = make([FakeResponse(200, {"value": [{"id": "x", "displayName": "exp", "type": "MLExperiment"}]})])
+    assert fc.recoverable_items("ws")[0]["id"] == "x"
+    assert session.calls[0][1].endswith("/workspaces/ws/recoverableItems")
+
+
+def test_request_retries_a_network_error_then_succeeds():
+    import requests
+
+    fc, session, sleeps = make([requests.ConnectionError("getaddrinfo failed"), FakeResponse(200, {"value": []})])
+    assert fc.get("/workspaces") == {"value": []}
+    assert len(session.calls) == 2 and len(sleeps) == 1
+
+
+def test_request_raises_after_repeated_network_errors():
+    import requests
+
+    fc, session, _ = make([requests.ConnectionError("down")] * 6)
+    with pytest.raises(requests.ConnectionError):
+        fc.get("/workspaces")
+    assert len(session.calls) == 6
+
+
+def test_lro_poll_survives_a_network_error():
+    import requests
+
+    fc, session, _ = make([
+        FakeResponse(202, headers={"Location": "https://x/op/1", "Retry-After": "1"}),
+        requests.ConnectionError("getaddrinfo failed"),
+        FakeResponse(200, {"status": "Succeeded"}),
+        FakeResponse(200, {"id": "abc"}),
+    ])
+    assert fc.request("POST", "/workspaces", {"displayName": "w"}).json() == {"id": "abc"}
+
+
+def test_wait_job_survives_a_network_error():
+    import requests
+
+    fc, session, _ = make([requests.ConnectionError("blip"), FakeResponse(200, {"status": "Completed"})])
+    assert fc.wait_job("https://x/job", poll=1)["status"] == "Completed"
