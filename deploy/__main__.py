@@ -1,17 +1,17 @@
-"""python -m deploy <command>: preflight | up | reset | run | verify | down (all arrives in Task 15)."""
+"""python -m deploy <command>: preflight | up | reset | run | verify | down | all."""
 from __future__ import annotations
 
 import argparse
 import os
 import sys
 
-from deploy import down, preflight, reset, up, verify
+from deploy import down, full, preflight, reset, up, verify
 from deploy import run as runner
 from deploy.client import Fabric, FabricError
 from deploy.config import load_config
 from deploy.state import load_state, refresh_state, save_state
 
-COMMANDS = ["preflight", "up", "reset", "run", "verify", "down"]
+COMMANDS = ["preflight", "up", "reset", "run", "verify", "down", "all"]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -43,6 +43,8 @@ def main(argv: list[str] | None = None) -> int:
             runner.all(fc, cfg, refresh_state(fc, cfg, st), only=args.only)
         elif args.command == "verify":
             return verify.run(fc, cfg, refresh_state(fc, cfg, st))
+        elif args.command == "all":
+            return full.run(fc, cfg, st, force=args.force)
         elif args.command == "down":
             down.run(fc, cfg, yes=args.yes)
             if args.yes:
