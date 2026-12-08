@@ -1,3 +1,7 @@
+import os
+
+os.environ.setdefault("MPLBACKEND", "Agg")  # headless plotting; Tk is unreliable in the venv
+
 import pytest
 
 from data_gen.loan_book import generate_loan_book
