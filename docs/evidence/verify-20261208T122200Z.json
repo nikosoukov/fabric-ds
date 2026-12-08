@@ -1,0 +1,187 @@
+{
+  "utc": "2026-12-08T12:22:00+00:00",
+  "workspace": "OSFI-DS-Demo",
+  "capacity": {
+    "id": "be6a559a-a0a9-4f8f-abb3-7cc08e41f5c2",
+    "name": "fabric64nsocdn",
+    "sku": "F64",
+    "region": "Canada Central"
+  },
+  "ok": true,
+  "checks": [
+    {
+      "name": "item:lh_silver",
+      "ok": true,
+      "detail": "Lakehouse"
+    },
+    {
+      "name": "item:lh_ds",
+      "ok": true,
+      "detail": "Lakehouse"
+    },
+    {
+      "name": "item:env_ds_osfi",
+      "ok": true,
+      "detail": "Environment"
+    },
+    {
+      "name": "item:nb_ds_00_generate_data",
+      "ok": true,
+      "detail": "Notebook"
+    },
+    {
+      "name": "item:nb_ds_01_spark_ml",
+      "ok": true,
+      "detail": "Notebook"
+    },
+    {
+      "name": "item:nb_ds_02_data_wrangler",
+      "ok": true,
+      "detail": "Notebook"
+    },
+    {
+      "name": "item:nb_ds_03_mlflow_registry",
+      "ok": true,
+      "detail": "Notebook"
+    },
+    {
+      "name": "item:nb_ds_04_automl_synapseml",
+      "ok": true,
+      "detail": "Notebook"
+    },
+    {
+      "name": "item:nb_ds_05_batch_scoring",
+      "ok": true,
+      "detail": "Notebook"
+    },
+    {
+      "name": "item:zz_verify_ds",
+      "ok": true,
+      "detail": "Notebook"
+    },
+    {
+      "name": "item:exp_ds_credit_risk",
+      "ok": true,
+      "detail": "MLExperiment"
+    },
+    {
+      "name": "item:ml_ds_credit_risk_pd",
+      "ok": true,
+      "detail": "MLModel"
+    },
+    {
+      "name": "item:pl_ds_monthly_scoring",
+      "ok": true,
+      "detail": "DataPipeline"
+    },
+    {
+      "name": "only_expected_experiment",
+      "ok": true,
+      "detail": "exp_ds_credit_risk only"
+    },
+    {
+      "name": "loan_book_rows",
+      "ok": true,
+      "detail": "500000"
+    },
+    {
+      "name": "loan_features_clean",
+      "ok": true,
+      "detail": "497500 rows, 0 duplicates, 4 employment values, 0 missing income"
+    },
+    {
+      "name": "model_inputs_are_doubles",
+      "ok": true,
+      "detail": "all 17 model inputs are doubles"
+    },
+    {
+      "name": "named_runs_have_standard_tags",
+      "ok": true,
+      "detail": "4 runs carry the 5 standard tags"
+    },
+    {
+      "name": "baseline_auc_in_band",
+      "ok": true,
+      "detail": "lr_baseline_raw test AUC 0.8230"
+    },
+    {
+      "name": "wrangled_beats_baseline",
+      "ok": true,
+      "detail": "lr_wrangled 0.8343 > lr_baseline_raw 0.8230 (lift +0.0114)"
+    },
+    {
+      "name": "lightgbm_beats_logistic_regression",
+      "ok": true,
+      "detail": "lgbm_synapseml_full 0.8883 vs lr_wrangled 0.8343 (gain +0.0540)"
+    },
+    {
+      "name": "runs_are_calibrated",
+      "ok": true,
+      "detail": "{'lr_baseline_raw': 0.0001, 'lr_wrangled': 0.00098, 'lgbm_synapseml_full': 0.00084}"
+    },
+    {
+      "name": "automl_trials_nested",
+      "ok": true,
+      "detail": "18 nested AutoML trials"
+    },
+    {
+      "name": "exactly_two_model_versions",
+      "ok": true,
+      "detail": "[1, 2]"
+    },
+    {
+      "name": "v1_candidate_documented",
+      "ok": true,
+      "detail": "candidate, Spark flavour, signature, 4 tags, run has data_version and git_commit, model card and PD reference saved"
+    },
+    {
+      "name": "v2_challenger_scoreable",
+      "ok": true,
+      "detail": "challenger, LightGBM flavour, signature, 4 tags, model card and PD reference saved"
+    },
+    {
+      "name": "v2_beats_v1_out_of_time",
+      "ok": true,
+      "detail": "v2 0.8883 > v1 0.8343"
+    },
+    {
+      "name": "loan_scores_row_count_matches_features",
+      "ok": true,
+      "detail": "497500 scored loans = 497500 feature rows"
+    },
+    {
+      "name": "loan_scores_single_run_and_lineage",
+      "ok": true,
+      "detail": "one scoring run, model v2 on every row, no null lineage columns"
+    },
+    {
+      "name": "loan_scores_are_probabilities_and_calibrated",
+      "ok": true,
+      "detail": "mean PD 0.0303 vs observed 0.0302 (gap 0.0002), 493437 distinct scores"
+    },
+    {
+      "name": "drift_status_ok_or_warn",
+      "ok": true,
+      "detail": "PSI 0.0297 (ok) on 32,798 loans from the last 12 months"
+    },
+    {
+      "name": "live_path_within_budget",
+      "ok": true,
+      "detail": "{'nb_ds_01_spark_ml': 128, 'nb_ds_02_data_wrangler': 163, 'nb_ds_03_mlflow_registry': 49, 'nb_ds_04_automl_synapseml': 92, 'nb_ds_05_batch_scoring': 188, 'budget_seconds': {'nb_ds_01_spark_ml': 420, 'nb_ds_02_data_wrangler': 360, 'nb_ds_03_mlflow_registry': 480, 'nb_ds_04_automl_synapseml': 360, 'nb_ds_05_batch_scoring': 360}}"
+    },
+    {
+      "name": "sql_analytics_endpoint_serves_scores",
+      "ok": true,
+      "detail": "T-SQL on the endpoint: 497,500 scores = 497,500 feature rows"
+    }
+  ],
+  "durations": {
+    "nb_ds_00_generate_data": 135.918715,
+    "nb_ds_01_spark_ml": 239.153295,
+    "nb_ds_02_data_wrangler": 261.101906,
+    "nb_ds_03_mlflow_registry": 152.118832,
+    "nb_ds_04_automl_synapseml": 463.38079,
+    "nb_ds_05_batch_scoring": 327.441176,
+    "pl_ds_monthly_scoring": 361.049331
+  }
+}

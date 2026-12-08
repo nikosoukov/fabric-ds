@@ -57,13 +57,15 @@ class FakeFabric:
 
 
 ST = {"ws": "ws1", "lh_ds": "lh1", "nb": {**{n: f"id-{n}" for n in CFG.notebooks}, CFG.ops_notebook: "id-ops"}}
+SQL_OK = lambda sql: 497_500
+
 GOOD = {"ok": True, "checks": [{"name": "loan_book_rows", "ok": True, "detail": "500000"}]}
 BAD = {"ok": False, "checks": [{"name": "v2_beats_v1", "ok": False, "detail": "0.80 < 0.83"}]}
 
 
 def test_verify_returns_zero_and_writes_evidence_when_everything_passes(tmp_path):
     fc = FakeFabric(GOOD_ITEMS, GOOD)
-    assert verify.run(fc, CFG, ST, evidence_dir=tmp_path) == 0
+    assert verify.run(fc, CFG, ST, evidence_dir=tmp_path, sql_count=SQL_OK) == 0
     files = list(tmp_path.glob("verify-*.json"))
     assert len(files) == 1
     evidence = json.loads(files[0].read_text())
@@ -72,13 +74,27 @@ def test_verify_returns_zero_and_writes_evidence_when_everything_passes(tmp_path
 
 
 def test_verify_returns_nonzero_on_failed_check(tmp_path):
-    assert verify.run(FakeFabric(GOOD_ITEMS, BAD), CFG, ST, evidence_dir=tmp_path) == 1
+    assert verify.run(FakeFabric(GOOD_ITEMS, BAD), CFG, ST, evidence_dir=tmp_path, sql_count=SQL_OK) == 1
 
 
 def test_verify_returns_nonzero_when_the_verify_notebook_fails(tmp_path):
-    assert verify.run(FakeFabric(GOOD_ITEMS, GOOD, notebook_status="Failed"), CFG, ST, evidence_dir=tmp_path) == 1
+    assert verify.run(FakeFabric(GOOD_ITEMS, GOOD, notebook_status="Failed"), CFG, ST, evidence_dir=tmp_path, sql_count=SQL_OK) == 1
 
 
 def test_verify_returns_nonzero_when_an_item_is_missing(tmp_path):
     items = [i for i in GOOD_ITEMS if i["displayName"] != "env_ds_osfi"]
-    assert verify.run(FakeFabric(items, GOOD), CFG, ST, evidence_dir=tmp_path) == 1
+    assert verify.run(FakeFabric(items, GOOD), CFG, ST, evidence_dir=tmp_path, sql_count=SQL_OK) == 1
+
+
+def test_verify_returns_nonzero_when_the_sql_endpoint_check_fails(tmp_path):
+    def broken(sql):
+        raise RuntimeError("login timeout")
+
+    import deploy.verify as verify_module
+
+    original = verify_module.check_sql_endpoint
+    verify_module.check_sql_endpoint = lambda count_fn: original(count_fn, sleep=lambda s: None, timeout=20, interval=20)
+    try:
+        assert verify.run(FakeFabric(GOOD_ITEMS, GOOD), CFG, ST, evidence_dir=tmp_path, sql_count=broken) == 1
+    finally:
+        verify_module.check_sql_endpoint = original
